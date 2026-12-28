@@ -1,0 +1,32 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.el_base.specs use
+    dyn-bounds, eval-items, eval-items-k, eval-plan, eval-plan-k, plan-bounds, plan-max-from,
+    slice-bytes, static-bounds, total-max-from, total-static-from
+from native.List use get_elem?, get_or
+
+abbrev pub plan-static-prefix-bounds : ℕ → ℕ → List ℕ → List ℕ → List ℕ → Type 0
+plan-static-prefix-bounds m spos pkinds poffs plens =
+    (j : ℕ) → j < m → get_or pkinds j 0 ≡ 0 → get_or poffs j 0 + get_or plens j 0 ≤ spos
+
+abbrev pub plan-dyn-valid : ℕ → ℕ → List ℕ → List ℕ → List ℕ → Type 0
+plan-dyn-valid m n pkinds pdyn kinds =
+    (j : ℕ) → j < m → get_or pkinds j 0 ≡ 1 → (get_or pdyn j 0 < n) × (get_or kinds (get_or pdyn j 0) 2 ≡ 1)
+
+abbrev pub plan-kinds-binary : ℕ → List ℕ → Type 0
+plan-kinds-binary m pkinds =
+    (j : ℕ) → j < m → (get_or pkinds j 0 ≡ 0) ⊎ (get_or pkinds j 0 ≡ 1)
+
+abbrev pub plan-equiv-all :
+    ℕ → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+plan-equiv-all m n pkinds poffs plens pdyn pbuf kinds soffs slens sbuf =
+    (dp doffs dlens dbuf : List ℕ) →
+    eval-plan m pkinds poffs plens pdyn pbuf dp doffs dlens dbuf
+    ≡ eval-items n kinds soffs slens sbuf dp doffs dlens dbuf
+
+abbrev pub plan-max-le-all :
+    ℕ → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+plan-max-le-all m n pkinds plens pdyn kinds slens =
+    (dlens : List ℕ) →
+    plan-max-from pkinds plens pdyn dlens 0 m ≤ total-max-from kinds slens dlens 0 n

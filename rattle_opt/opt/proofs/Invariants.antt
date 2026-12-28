@@ -1,0 +1,59 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, length, ltb, take, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.el_base.specs use
+    eval-items, eval-items-k, eval-plan, eval-plan-k, plan-bounds, plan-max-from,
+    slice-bytes, total-max-from, total-static-from
+from Rattle.el_opt.crate.given use compile_plan_opt-given, render_plan_opt-given
+from Rattle.el_opt.specs use plan-dyn-valid, plan-static-prefix-bounds
+from native.List use get_or
+
+abbrev pub compile_plan_opt {𝓁} : compile_plan_opt-given {𝓁, _}
+compile_plan_opt = record {
+    loop-i = λ now.
+        (now.i ≤ now.n)
+        × (now.run_start ≤ now.spos)
+        × (now.m + cond (ltb now.run_start now.spos) 1 0 ≤ now.i)
+        × (length now.pkinds.old ≡ length now.args.pkinds.old)
+        × (length now.poffs.old ≡ length now.args.poffs.old)
+        × (length now.plens.old ≡ length now.args.plens.old)
+        × (length now.pdyn.old ≡ length now.args.pdyn.old)
+        × (length now.pbuf.old ≡ length now.args.pbuf.old)
+        × (now.spos + total-static-from now.kinds.now now.slens.now now.i (now.n - now.i) ≤ length now.pbuf.old)
+        × plan-static-prefix-bounds now.m now.run_start now.pkinds.old now.poffs.old now.plens.old
+        × plan-dyn-valid now.m now.n now.pkinds.old now.pdyn.old now.kinds.now
+        × ((j : ℕ) → j < now.m → (get_or now.pkinds.old j 0 ≡ 0) ⊎ (get_or now.pkinds.old j 0 ≡ 1))
+        × ((dlens : List ℕ) →
+            plan-max-from now.pkinds.old now.plens.old now.pdyn.old dlens 0 now.m
+            + (now.spos - now.run_start)
+            + total-max-from now.kinds.now now.slens.now dlens now.i (now.n - now.i)
+            ≤ total-max-from now.kinds.now now.slens.now dlens 0 now.n)
+        × ((dp doffs dlens dbuf : List ℕ) →
+            eval-plan-k
+                (slice-bytes now.pbuf.old now.run_start (now.spos - now.run_start)
+                    ++ eval-items-k [] now.kinds.now now.soffs.now now.slens.now now.sbuf.now
+                        dp doffs dlens dbuf now.i (now.n - now.i))
+                now.pkinds.old now.poffs.old now.plens.old now.pdyn.old now.pbuf.old
+                dp doffs dlens dbuf 0 now.m
+            ≡ eval-items now.n now.kinds.now now.soffs.now now.slens.now now.sbuf.now
+                dp doffs dlens dbuf);
+    loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub render_plan_opt {𝓁} : render_plan_opt-given {𝓁, _}
+render_plan_opt = record {
+    loop-j = λ now.
+        (now.j ≤ now.m)
+        × (length now.out.old ≡ length now.args.out.old)
+        × (now.pos + plan-max-from now.pkinds.now now.plens.now now.pdyn.now now.dlens.now now.j (now.m - now.j)
+            ≤ length now.out.old)
+        × (take now.pos now.out.old
+            ++ eval-plan-k [] now.pkinds.now now.poffs.now now.plens.now now.pdyn.now now.pbuf.now
+                now.dp.now now.doffs.now now.dlens.now now.dbuf.now now.j (now.m - now.j)
+            ≡ eval-plan now.m now.pkinds.now now.poffs.now now.plens.now now.pdyn.now now.pbuf.now
+                now.dp.now now.doffs.now now.dlens.now now.dbuf.now);
+    loop-j-measure = λ now. now.m - now.j;
+}

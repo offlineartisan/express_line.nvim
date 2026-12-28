@@ -1,0 +1,96 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Baseline Rattle model of `express_line.nvim` `processor.lua` statusline evaluation.
+
+#[total]
+pub fn copy_into_buf(src: &[u8], off: usize, len: usize, out: &mut [u8], pos: usize)
+    requires {
+        (off + len ≤ length src.now)
+        × (pos + len ≤ length out.old)
+    }
+    ensures len_eq { length out.new ≡ length out.old }
+    ensures take_eq {
+        take (pos + len) out.new ≡ take pos out.old ++ specs.slice-bytes src.now off len
+    }
+{
+    let mut k: usize = 0;
+    while k < len {
+        out[pos + k] = src[off + k];
+        k += 1;
+    }
+}
+
+#[total]
+pub fn render_items_base(
+    n: usize,
+    kinds: &[u8],
+    soffs: &[usize],
+    slens: &[usize],
+    sbuf: &[u8],
+    dp: &[u8],
+    doffs: &[usize],
+    dlens: &[usize],
+    dbuf: &[u8],
+    out: &mut [u8],
+) -> usize
+    requires {
+        (n ≤ length kinds.now)
+        × (n ≤ length soffs.now)
+        × (n ≤ length slens.now)
+        × (n ≤ length dp.now)
+        × (n ≤ length doffs.now)
+        × (n ≤ length dlens.now)
+        × specs.static-bounds n kinds.now soffs.now slens.now sbuf.now
+        × specs.dyn-bounds n kinds.now doffs.now dlens.now dbuf.now
+        × (specs.total-max-from kinds.now slens.now dlens.now 0 n ≤ length out.old)
+    }
+    ensures len_eq { length out.new ≡ length out.old }
+    ensures cap_le { result ≤ length out.new }
+    ensures exact {
+        take result out.new
+            ≡ specs.eval-items n kinds.now soffs.now slens.now sbuf.now dp.now doffs.now dlens.now dbuf.now
+    }
+{
+    let mut i: usize = 0;
+    let mut pos: usize = 0;
+    while i < n {
+        let kind = kinds[i];
+        if kind == 0 {
+            let off = soffs[i];
+            let len = slens[i];
+            copy_into_buf(sbuf, off, len, out, pos);
+            pos += len;
+        } else if kind == 1 {
+            if dp[i] == 0 {
+                return pos;
+            }
+            let off = doffs[i];
+            let len = dlens[i];
+            copy_into_buf(dbuf, off, len, out, pos);
+            pos += len;
+        }
+        i += 1;
+    }
+    pos
+}
+
+#[test]
+fn test_render_items_base_smoke() {
+    let kinds: [u8; 5] = [0, 2, 0, 1, 0];
+    let soffs: [usize; 5] = [0, 0, 2, 0, 5];
+    let slens: [usize; 5] = [2, 0, 3, 0, 1];
+    let sbuf: [u8; 6] = [91, 78, 93, 32, 45, 33]; // "[N] -!"
+    let dp: [u8; 5] = [0, 0, 0, 1, 0];
+    let doffs: [usize; 5] = [0, 0, 0, 0, 0];
+    let dlens: [usize; 5] = [0, 0, 0, 2, 0];
+    let dbuf: [u8; 2] = [111, 107]; // "ok"
+    let mut out: [u8; 16] = [0; 16];
+    let written = render_items_base(5, &kinds, &soffs, &slens, &sbuf, &dp, &doffs, &dlens, &dbuf, &mut out);
+    assert!(written == 8);
+    assert!(out[0] == 91);
+    assert!(out[5] == 111);
+    assert!(out[6] == 107);
+    assert!(out[7] == 33);
+}
+

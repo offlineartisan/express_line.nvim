@@ -1,0 +1,177 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge for verified `express_line.nvim` baseline (`el_base`) and
+//! coalesced-plan optimized (`el_opt`) statusline evaluation kernels.
+
+ghost {
+    from Rattle.el_base.specs use
+        dyn-bounds as dyn_bounds,
+        eval-items as eval_items,
+        eval-plan as eval_plan,
+        plan-bounds as plan_bounds,
+        plan-max-from as plan_max_from,
+        static-bounds as static_bounds,
+        total-max-from as total_max_from,
+        total-static-from as total_static_from
+};
+ghost { from Rattle.el_opt.specs use plan-dyn-valid as plan_dyn_valid, plan-equiv-all as plan_equiv_all, plan-kinds-binary as plan_kinds_binary, plan-max-le-all as plan_max_le_all };
+ghost { from native.List use get_or };
+
+#[unsafe(no_mangle)]
+pub extern "C" fn el_rattle_render_items_base(
+    n: usize,
+    kinds: &[u8],
+    soffs: &[usize],
+    slens: &[usize],
+    sbuf: &[u8],
+    dp: &[u8],
+    doffs: &[usize],
+    dlens: &[usize],
+    dbuf: &[u8],
+    out: &mut [u8],
+) -> usize
+    requires {
+        (n ≤ length kinds.now)
+        × (n ≤ length soffs.now)
+        × (n ≤ length slens.now)
+        × (n ≤ length dp.now)
+        × (n ≤ length doffs.now)
+        × (n ≤ length dlens.now)
+        × static_bounds n kinds.now soffs.now slens.now sbuf.now
+        × dyn_bounds n kinds.now doffs.now dlens.now dbuf.now
+        × (total_max_from kinds.now slens.now dlens.now 0 n ≤ length out.old)
+    }
+    ensures {
+        (length out.new ≡ length out.old)
+        × (result ≤ length out.new)
+        × (take result out.new
+            ≡ eval_items n kinds.now soffs.now slens.now sbuf.now dp.now doffs.now dlens.now dbuf.now)
+    }
+{
+    el_base::render_items_base(n, kinds, soffs, slens, sbuf, dp, doffs, dlens, dbuf, out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn el_rattle_compile_plan_opt(
+    n: usize,
+    kinds: &[u8],
+    soffs: &[usize],
+    slens: &[usize],
+    sbuf: &[u8],
+    pkinds: &mut [u8],
+    poffs: &mut [usize],
+    plens: &mut [usize],
+    pdyn: &mut [usize],
+    pbuf: &mut [u8],
+) -> usize
+    requires {
+        (n ≤ length kinds.now)
+        × (n ≤ length soffs.now)
+        × (n ≤ length slens.now)
+        × (n ≤ length pkinds.old)
+        × (n ≤ length poffs.old)
+        × (n ≤ length plens.old)
+        × (n ≤ length pdyn.old)
+        × static_bounds n kinds.now soffs.now slens.now sbuf.now
+        × (total_static_from kinds.now slens.now 0 n ≤ length pbuf.old)
+    }
+    ensures {
+        (result ≤ n)
+        × plan_bounds result n pkinds.new poffs.new plens.new pdyn.new pbuf.new
+        × plan_dyn_valid result n pkinds.new pdyn.new kinds.now
+        × plan_kinds_binary result pkinds.new
+        × plan_max_le_all result n pkinds.new plens.new pdyn.new kinds.now slens.now
+        × plan_equiv_all result n pkinds.new poffs.new plens.new pdyn.new pbuf.new
+            kinds.now soffs.now slens.now sbuf.now
+    }
+{
+    el_opt::compile_plan_opt(n, kinds, soffs, slens, sbuf, pkinds, poffs, plens, pdyn, pbuf)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn el_rattle_render_plan_opt(
+    m: usize,
+    n: usize,
+    pkinds: &[u8],
+    poffs: &[usize],
+    plens: &[usize],
+    pdyn: &[usize],
+    pbuf: &[u8],
+    dp: &[u8],
+    doffs: &[usize],
+    dlens: &[usize],
+    dbuf: &[u8],
+    out: &mut [u8],
+) -> usize
+    requires {
+        (m ≤ length pkinds.now)
+        × (m ≤ length poffs.now)
+        × (m ≤ length plens.now)
+        × (m ≤ length pdyn.now)
+        × (n ≤ length dp.now)
+        × (n ≤ length doffs.now)
+        × (n ≤ length dlens.now)
+        × plan_bounds m n pkinds.now poffs.now plens.now pdyn.now pbuf.now
+        × plan_kinds_binary m pkinds.now
+        × ((j : ℕ) → j < m → get_or pkinds.now j 0 ≡ 1 →
+            (get_or pdyn.now j 0 < n)
+            × (get_or doffs.now (get_or pdyn.now j 0) 0 + get_or dlens.now (get_or pdyn.now j 0) 0 ≤ length dbuf.now))
+        × (plan_max_from pkinds.now plens.now pdyn.now dlens.now 0 m ≤ length out.old)
+    }
+    ensures {
+        (length out.new ≡ length out.old)
+        × (result ≤ length out.new)
+        × (take result out.new
+            ≡ eval_plan m pkinds.now poffs.now plens.now pdyn.now pbuf.now dp.now doffs.now dlens.now dbuf.now)
+    }
+{
+    el_opt::render_plan_opt(m, n, pkinds, poffs, plens, pdyn, pbuf, dp, doffs, dlens, dbuf, out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn el_rattle_compile_and_render_opt(
+    n: usize,
+    kinds: &[u8],
+    soffs: &[usize],
+    slens: &[usize],
+    sbuf: &[u8],
+    dp: &[u8],
+    doffs: &[usize],
+    dlens: &[usize],
+    dbuf: &[u8],
+    pkinds: &mut [u8],
+    poffs: &mut [usize],
+    plens: &mut [usize],
+    pdyn: &mut [usize],
+    pbuf: &mut [u8],
+    out: &mut [u8],
+) -> usize
+    requires {
+        (n ≤ length kinds.now)
+        × (n ≤ length soffs.now)
+        × (n ≤ length slens.now)
+        × (n ≤ length dp.now)
+        × (n ≤ length doffs.now)
+        × (n ≤ length dlens.now)
+        × (n ≤ length pkinds.old)
+        × (n ≤ length poffs.old)
+        × (n ≤ length plens.old)
+        × (n ≤ length pdyn.old)
+        × static_bounds n kinds.now soffs.now slens.now sbuf.now
+        × dyn_bounds n kinds.now doffs.now dlens.now dbuf.now
+        × (total_static_from kinds.now slens.now 0 n ≤ length pbuf.old)
+        × (total_max_from kinds.now slens.now dlens.now 0 n ≤ length out.old)
+    }
+    ensures {
+        (length out.new ≡ length out.old)
+        × (result ≤ length out.new)
+        × (take result out.new
+            ≡ eval_items n kinds.now soffs.now slens.now sbuf.now dp.now doffs.now dlens.now dbuf.now)
+    }
+{
+    el_opt::compile_and_render_opt(
+        n, kinds, soffs, slens, sbuf, dp, doffs, dlens, dbuf,
+        pkinds, poffs, plens, pdyn, pbuf, out,
+    )
+}

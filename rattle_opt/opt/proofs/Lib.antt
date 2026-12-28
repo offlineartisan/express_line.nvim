@@ -1,0 +1,749 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_lists
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, same_elements, take_next
+from Rattle.el_base.specs use
+    eval-items, eval-items-k, eval-plan, eval-plan-k, plan-bounds, plan-max-from,
+    slice-bytes, total-max-from, total-static-from
+from Rattle.el_opt.crate.needs use
+    compile_plan_opt-copy_into_buf-requires-goal,
+    compile_plan_opt-loop-i-preserved-goal,
+    compile_plan_opt-returns-clause-bounds-goal,
+    compile_plan_opt-returns-clause-dyn_valid-goal,
+    compile_plan_opt-returns-clause-equiv-goal,
+    compile_plan_opt-returns-clause-kinds_bin-goal,
+    compile_plan_opt-returns-clause-max_le-goal
+from Rattle.el_opt.specs use
+    plan-dyn-valid, plan-equiv-all, plan-kinds-binary, plan-max-le-all, plan-static-prefix-bounds
+from native.List use elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, set
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- Basic helpers
+pub elem-to-get-or : (xs : List ℕ) (i v d : ℕ) → get_elem? xs i ≡ Some v → get_or xs i d ≡ v
+elem-to-get-or xs i v d h =
+    let lt : i < length xs = at_bound xs i h in
+    grind only (get_elem?-eq-get_or xs d lt, h)
+
+pub at_drop_k : (xs : List ℕ) (off k : ℕ) → get_elem? (drop off xs) k ≡ get_elem? xs (off + k)
+at_drop_k xs zero k = ap (get_elem? xs) omega
+at_drop_k [] (suc o) k =
+    let s : suc o + k ≡ suc (o + k) = omega in
+    sym (ap (get_elem? []) s)
+at_drop_k (_ ∷ rest) (suc o) k =
+    let s : suc o + k ≡ suc (o + k) = omega in
+    at_drop_k rest o k ∙ sym (ap (get_elem? (_ ∷ rest)) s)
+
+pub at-slice-lt : (xs : List ℕ) (off len k : ℕ) → k < len → get_elem? (slice-bytes xs off len) k ≡ get_elem? xs (off + k)
+at-slice-lt xs off len k lt = at_take (drop off xs) len k lt ∙ at_drop_k xs off k
+
+pub slice-eq-of-take-eq : (xs ys : List ℕ) (spos off len : ℕ) →
+    off + len ≤ spos → take spos xs ≡ take spos ys → slice-bytes xs off len ≡ slice-bytes ys off len
+slice-eq-of-take-eq xs ys spos off len hle htake =
+    same_elements (slice-bytes xs off len) (slice-bytes ys off len) λ k.
+        let cases : (k < len) ⊎ (len ≤ k) = omega in
+        elim cases
+            [ inl lt ↦
+                let h1 = at-slice-lt xs off len k lt in
+                let h2 = at-slice-lt ys off len k lt in
+                let ht1 : get_elem? (take spos xs) (off + k) ≡ get_elem? xs (off + k) = at_take xs spos (off + k) omega in
+                let ht2 : get_elem? (take spos ys) (off + k) ≡ get_elem? ys (off + k) = at_take ys spos (off + k) omega in
+                h1 ∙ sym ht1 ∙ ap (λ a. get_elem? a (off + k)) htake ∙ ht2 ∙ sym h2
+            | inr ge ↦
+                let l1 : length (slice-bytes xs off len) ≤ k = grind only (lengths, ge) in
+                let l2 : length (slice-bytes ys off len) ≤ k = grind only (lengths, ge) in
+                get_elem?-eq-none (slice-bytes xs off len) l1 ∙ sym (get_elem?-eq-none (slice-bytes ys off len) l2)
+            ]
+
+pub take-prefix-of-copy : (pbuf1 pbuf2 s : List ℕ) (spos len : ℕ) →
+    spos ≤ length pbuf1 →
+    take (spos + len) pbuf2 ≡ take spos pbuf1 ++ s →
+    take spos pbuf2 ≡ take spos pbuf1
+take-prefix-of-copy pbuf1 pbuf2 s spos len hlen hcopy =
+    same_elements (take spos pbuf2) (take spos pbuf1) λ k.
+        let cases : (k < spos) ⊎ (spos ≤ k) = omega in
+        elim cases
+            [ inl lt ↦
+                let a1 = at_take pbuf2 spos k lt in
+                let a2 = at_take pbuf2 (spos + len) k omega in
+                let h_l1 : length (take spos pbuf1) ≡ spos = grind only (lengths, hlen) in
+                let af = at_front (take spos pbuf1) s k (omega only (lt, h_l1)) in
+                a1 ∙ sym a2 ∙ ap (λ z. get_elem? z k) hcopy ∙ af
+            | inr ge ↦
+                let l1 : length (take spos pbuf2) ≤ k = grind only (lengths, ge) in
+                let l2 : length (take spos pbuf1) ≤ k = grind only (lengths, ge) in
+                get_elem?-eq-none (take spos pbuf2) l1 ∙ sym (get_elem?-eq-none (take spos pbuf1) l2)
+            ]
+
+pub slice-append-of-copy : (pbuf1 pbuf2 s : List ℕ) (run_start spos len : ℕ) →
+    run_start ≤ spos →
+    spos ≤ length pbuf1 →
+    length s ≡ len →
+    take (spos + len) pbuf2 ≡ take spos pbuf1 ++ s →
+    slice-bytes pbuf2 run_start ((spos + len) - run_start)
+    ≡ slice-bytes pbuf1 run_start (spos - run_start) ++ s
+slice-append-of-copy pbuf1 pbuf2 s run_start spos len hrun hlen hslen hcopy =
+    let lhs = slice-bytes pbuf2 run_start ((spos + len) - run_start) in
+    let p1 = slice-bytes pbuf1 run_start (spos - run_start) in
+    let hp1len : length p1 ≡ spos - run_start = grind only (lengths, hrun, hlen) in
+    let ht1len : length (take spos pbuf1) ≡ spos = grind only (lengths, hlen) in
+    same_elements lhs (p1 ++ s) λ k.
+        let c1 : (k < spos - run_start) ⊎ (spos - run_start ≤ k) = omega in
+        elim c1
+            [ inl lt1 ↦
+                let a_lhs = at-slice-lt pbuf2 run_start ((spos + len) - run_start) k omega in
+                let a_t2 = at_take pbuf2 (spos + len) (run_start + k) omega in
+                let a_fr1 = at_front (take spos pbuf1) s (run_start + k) (omega only (lt1, ht1len)) in
+                let a_t1 = at_take pbuf1 spos (run_start + k) omega in
+                let a_p1 = at-slice-lt pbuf1 run_start (spos - run_start) k lt1 in
+                let a_fr2 = at_front p1 s k (omega only (lt1, hp1len)) in
+                a_lhs ∙ sym a_t2 ∙ ap (λ z. get_elem? z (run_start + k)) hcopy ∙ a_fr1 ∙ a_t1 ∙ sym a_p1 ∙ sym a_fr2
+            | inr ge1 ↦
+                let c2 : (k < (spos + len) - run_start) ⊎ ((spos + len) - run_start ≤ k) = omega in
+                elim c2
+                    [ inl lt2 ↦
+                        let j = k - (spos - run_start) in
+                        let a_lhs = at-slice-lt pbuf2 run_start ((spos + len) - run_start) k lt2 in
+                        let a_t2 = at_take pbuf2 (spos + len) (run_start + k) omega in
+                        let a_bk1 = at_back (take spos pbuf1) s (run_start + k) j (omega only (hrun, ge1, ht1len)) in
+                        let a_bk2 = at_back p1 s k j (omega only (hrun, ge1, hp1len)) in
+                        a_lhs ∙ sym a_t2 ∙ ap (λ z. get_elem? z (run_start + k)) hcopy ∙ a_bk1 ∙ sym a_bk2
+                    | inr ge2 ↦
+                        let l1 : length lhs ≤ k = grind only (lengths, ge2) in
+                        let l2 : length (p1 ++ s) ≤ k = grind only (lengths, hrun, hp1len, hslen, ge2) in
+                        get_elem?-eq-none lhs l1 ∙ sym (get_elem?-eq-none (p1 ++ s) l2)
+                    ]
+            ]
+
+pub slice-empty : (xs : List ℕ) (off : ℕ) → slice-bytes xs off 0 ≡ []
+slice-empty _ _ = refl
+
+pub get-or-set-same : (xs : List ℕ) (idx val d : ℕ) → idx < length xs → get_or (set xs idx val) idx d ≡ val
+get-or-set-same xs idx val d lt = elem-to-get-or (set xs idx val) idx val d (at_set_same xs idx val lt)
+
+pub get-or-set-other : (xs : List ℕ) (idx k val d : ℕ) → k ≢ idx → get_or (set xs idx val) k d ≡ get_or xs k d
+get-or-set-other xs idx k val d neq =
+    let cases : (k < length xs) ⊎ (length xs ≤ k) = omega in
+    elim cases
+        [ inl lt ↦
+            let lt2 : k < length (set xs idx val) = grind only (lengths, lt) in
+            let eq1 = get_elem?-eq-get_or (set xs idx val) d lt2 in
+            let eq2 = get_elem?-eq-get_or xs d lt in
+            let eq3 = at_set_other xs idx k val neq in
+            grind only (eq1, eq2, eq3)
+        | inr ge ↦
+            let ge2 : length (set xs idx val) ≤ k = grind only (lengths, ge) in
+            grind only (elements, ge, ge2)
+        ]
+
+-- Step unfolding lemmas
+pub total-static-step : (kinds slens : List ℕ) (i n : ℕ) → i < n →
+    total-static-from kinds slens i (n - i)
+    ≡ cond (eqb (get_or kinds i 2) 0) (get_or slens i 0) 0
+      + total-static-from kinds slens (i + 1) (n - (i + 1))
+total-static-step kinds slens i n h =
+    let rem_eq : n - i ≡ suc (n - (i + 1)) = omega in
+    let idx_eq : suc i ≡ i + 1 = omega in
+    ap (total-static-from kinds slens i) rem_eq
+        ∙ ap (λ j. cond (eqb (get_or kinds i 2) 0) (get_or slens i 0) 0
+                    + total-static-from kinds slens j (n - (i + 1))) idx_eq
+
+pub total-max-step : (kinds slens dlens : List ℕ) (i n : ℕ) → i < n →
+    total-max-from kinds slens dlens i (n - i)
+    ≡ cond (eqb (get_or kinds i 2) 0) (get_or slens i 0) (cond (eqb (get_or kinds i 2) 1) (get_or dlens i 0) 0)
+      + total-max-from kinds slens dlens (i + 1) (n - (i + 1))
+total-max-step kinds slens dlens i n h =
+    let rem_eq : n - i ≡ suc (n - (i + 1)) = omega in
+    let idx_eq : suc i ≡ i + 1 = omega in
+    ap (total-max-from kinds slens dlens i) rem_eq
+        ∙ ap (λ j. cond (eqb (get_or kinds i 2) 0) (get_or slens i 0) (cond (eqb (get_or kinds i 2) 1) (get_or dlens i 0) 0)
+                    + total-max-from kinds slens dlens j (n - (i + 1))) idx_eq
+
+pub eval-items-step : (tail kinds soffs slens sbuf dp doffs dlens dbuf : List ℕ) (i n : ℕ) → i < n →
+    eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf i (n - i)
+    ≡ cond (eqb (get_or kinds i 2) 0)
+        (slice-bytes sbuf (get_or soffs i 0) (get_or slens i 0)
+            ++ eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf (i + 1) (n - (i + 1)))
+        (cond (eqb (get_or kinds i 2) 1)
+            (cond (eqb (get_or dp i 0) 0)
+                []
+                (slice-bytes dbuf (get_or doffs i 0) (get_or dlens i 0)
+                    ++ eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf (i + 1) (n - (i + 1))))
+            (eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf (i + 1) (n - (i + 1))))
+eval-items-step tail kinds soffs slens sbuf dp doffs dlens dbuf i n h =
+    let rem_eq : n - i ≡ suc (n - (i + 1)) = omega in
+    let idx_eq : suc i ≡ i + 1 = omega in
+    ap (eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf i) rem_eq
+        ∙ ap (λ j. cond (eqb (get_or kinds i 2) 0)
+                    (slice-bytes sbuf (get_or soffs i 0) (get_or slens i 0)
+                        ++ eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf j (n - (i + 1)))
+                    (cond (eqb (get_or kinds i 2) 1)
+                        (cond (eqb (get_or dp i 0) 0)
+                            []
+                            (slice-bytes dbuf (get_or doffs i 0) (get_or dlens i 0)
+                                ++ eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf j (n - (i + 1))))
+                        (eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf j (n - (i + 1))))) idx_eq
+
+-- Plan framing & snoc lemmas
+pub eval-plan-k-pbuf-cong :
+    (tail pkinds poffs plens pdyn pbuf1 pbuf2 dp doffs dlens dbuf : List ℕ)
+    (spos j rem : ℕ) →
+    ((k : ℕ) → j ≤ k → k < j + rem → get_or pkinds k 0 ≡ 0 → get_or poffs k 0 + get_or plens k 0 ≤ spos) →
+    take spos pbuf1 ≡ take spos pbuf2 →
+    eval-plan-k tail pkinds poffs plens pdyn pbuf1 dp doffs dlens dbuf j rem
+    ≡ eval-plan-k tail pkinds poffs plens pdyn pbuf2 dp doffs dlens dbuf j rem
+eval-plan-k-pbuf-cong _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ _ = refl
+eval-plan-k-pbuf-cong tail pkinds poffs plens pdyn pbuf1 pbuf2 dp doffs dlens dbuf spos j (suc rem) hbd htake =
+    let ih = eval-plan-k-pbuf-cong tail pkinds poffs plens pdyn pbuf1 pbuf2 dp doffs dlens dbuf spos (suc j) rem
+        (λ k lo hi hk. hbd k omega omega hk) htake in
+    let c : (get_or pkinds j 0 ≡ 0) ⊎ (get_or pkinds j 0 ≢ 0) =
+        let cases : (get_or pkinds j 0 < 1) ⊎ (1 ≤ get_or pkinds j 0) = omega in
+        elim cases [ inl lt ↦ inl omega | inr ge ↦ inr λ eq. omega ] in
+    elim c
+        [ inl hz ↦
+            let hsl = slice-eq-of-take-eq pbuf1 pbuf2 spos (get_or poffs j 0) (get_or plens j 0)
+                (hbd j omega omega hz) htake in
+            grind only (hz, hsl, ih)
+        | inr hnz ↦
+            grind only (hnz, ih)
+        ]
+
+pub eval-plan-k-set-beyond :
+    (tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf : List ℕ)
+    (idx vk vo vl vd j rem : ℕ) →
+    j + rem ≤ idx →
+    eval-plan-k tail (set pkinds idx vk) (set poffs idx vo) (set plens idx vl) (set pdyn idx vd) pbuf dp doffs dlens dbuf j rem
+    ≡ eval-plan-k tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf j rem
+eval-plan-k-set-beyond _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero _ = refl
+eval-plan-k-set-beyond tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf idx vk vo vl vd j (suc rem) hle =
+    let ih = eval-plan-k-set-beyond tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf idx vk vo vl vd (suc j) rem omega in
+    let ek = get-or-set-other pkinds idx j vk 0 (λ eq. omega) in
+    let eo = get-or-set-other poffs idx j vo 0 (λ eq. omega) in
+    let el = get-or-set-other plens idx j vl 0 (λ eq. omega) in
+    let ed = get-or-set-other pdyn idx j vd 0 (λ eq. omega) in
+    grind only (ih, ek, eo, el, ed)
+
+pub eval-plan-k-snoc :
+    (tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf : List ℕ)
+    (j rem : ℕ) →
+    eval-plan-k tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf j (rem + 1)
+    ≡ eval-plan-k
+        (eval-plan-k tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf (j + rem) 1)
+        pkinds poffs plens pdyn pbuf dp doffs dlens dbuf j rem
+eval-plan-k-snoc tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf j zero =
+    let e1 : zero + 1 ≡ 1 = omega in
+    let e2 : j + zero ≡ j = omega in
+    ap (eval-plan-k tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf j) e1
+        ∙ sym (ap (λ a. eval-plan-k tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf a 1) e2)
+eval-plan-k-snoc tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf j (suc rem) =
+    let e1 : suc rem + 1 ≡ suc (rem + 1) = omega in
+    let e2 : suc j + rem ≡ j + suc rem = omega in
+    let ih = eval-plan-k-snoc tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf (suc j) rem in
+    let ih2 = ih ∙ ap (λ a. eval-plan-k (eval-plan-k tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf a 1)
+                                pkinds poffs plens pdyn pbuf dp doffs dlens dbuf (suc j) rem) e2 in
+    ap (eval-plan-k tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf j) e1
+        ∙ grind only (ih2)
+
+pub eval-plan-k-push-static :
+    (tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf : List ℕ)
+    (m off len : ℕ) →
+    m < length pkinds → m < length poffs → m < length plens → m < length pdyn →
+    eval-plan-k tail (set pkinds m 0) (set poffs m off) (set plens m len) (set pdyn m 0) pbuf dp doffs dlens dbuf 0 (m + 1)
+    ≡ eval-plan-k (slice-bytes pbuf off len ++ tail) pkinds poffs plens pdyn pbuf dp doffs dlens dbuf 0 m
+eval-plan-k-push-static tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf m off len lk lo ll ld =
+    let pk' = set pkinds m 0 in
+    let po' = set poffs m off in
+    let pl' = set plens m len in
+    let pd' = set pdyn m 0 in
+    let s1 = eval-plan-k-snoc tail pk' po' pl' pd' pbuf dp doffs dlens dbuf 0 m in
+    let em : 0 + m ≡ m = omega in
+    let ek = get-or-set-same pkinds m 0 0 lk in
+    let eo = get-or-set-same poffs m off 0 lo in
+    let el = get-or-set-same plens m len 0 ll in
+    let s_last : eval-plan-k tail pk' po' pl' pd' pbuf dp doffs dlens dbuf (0 + m) 1
+        ≡ slice-bytes pbuf off len ++ tail =
+        ap (λ a. eval-plan-k tail pk' po' pl' pd' pbuf dp doffs dlens dbuf a 1) em
+            ∙ grind only (ek, eo, el) in
+    let s2 = eval-plan-k-set-beyond (slice-bytes pbuf off len ++ tail) pkinds poffs plens pdyn pbuf dp doffs dlens dbuf m 0 off len 0 0 m omega in
+    s1 ∙ ap (λ t. eval-plan-k t pk' po' pl' pd' pbuf dp doffs dlens dbuf 0 m) s_last ∙ s2
+
+pub eval-plan-k-push-dyn :
+    (tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf : List ℕ)
+    (m idx : ℕ) →
+    m < length pkinds → m < length poffs → m < length plens → m < length pdyn →
+    eval-plan-k tail (set pkinds m 1) (set poffs m 0) (set plens m 0) (set pdyn m idx) pbuf dp doffs dlens dbuf 0 (m + 1)
+    ≡ eval-plan-k
+        (cond (eqb (get_or dp idx 0) 0) [] (slice-bytes dbuf (get_or doffs idx 0) (get_or dlens idx 0) ++ tail))
+        pkinds poffs plens pdyn pbuf dp doffs dlens dbuf 0 m
+eval-plan-k-push-dyn tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf m idx lk lo ll ld =
+    let pk' = set pkinds m 1 in
+    let po' = set poffs m 0 in
+    let pl' = set plens m 0 in
+    let pd' = set pdyn m idx in
+    let s1 = eval-plan-k-snoc tail pk' po' pl' pd' pbuf dp doffs dlens dbuf 0 m in
+    let em : 0 + m ≡ m = omega in
+    let ek = get-or-set-same pkinds m 1 0 lk in
+    let ed = get-or-set-same pdyn m idx 0 ld in
+    let s_last : eval-plan-k tail pk' po' pl' pd' pbuf dp doffs dlens dbuf (0 + m) 1
+        ≡ cond (eqb (get_or dp idx 0) 0) [] (slice-bytes dbuf (get_or doffs idx 0) (get_or dlens idx 0) ++ tail) =
+        ap (λ a. eval-plan-k tail pk' po' pl' pd' pbuf dp doffs dlens dbuf a 1) em
+            ∙ grind only (ek, ed) in
+    let s2 = eval-plan-k-set-beyond
+        (cond (eqb (get_or dp idx 0) 0) [] (slice-bytes dbuf (get_or doffs idx 0) (get_or dlens idx 0) ++ tail))
+        pkinds poffs plens pdyn pbuf dp doffs dlens dbuf m 1 0 0 idx 0 m omega in
+    s1 ∙ ap (λ t. eval-plan-k t pk' po' pl' pd' pbuf dp doffs dlens dbuf 0 m) s_last ∙ s2
+
+pub plan-max-set-beyond :
+    (pkinds plens pdyn dlens : List ℕ) (idx vk vl vd j rem : ℕ) →
+    j + rem ≤ idx →
+    plan-max-from (set pkinds idx vk) (set plens idx vl) (set pdyn idx vd) dlens j rem
+    ≡ plan-max-from pkinds plens pdyn dlens j rem
+plan-max-set-beyond _ _ _ _ _ _ _ _ _ zero _ = refl
+plan-max-set-beyond pkinds plens pdyn dlens idx vk vl vd j (suc rem) hle =
+    let ih = plan-max-set-beyond pkinds plens pdyn dlens idx vk vl vd (suc j) rem omega in
+    let ek = get-or-set-other pkinds idx j vk 0 (λ eq. omega) in
+    let el = get-or-set-other plens idx j vl 0 (λ eq. omega) in
+    let ed = get-or-set-other pdyn idx j vd 0 (λ eq. omega) in
+    grind only (ih, ek, el, ed)
+
+pub plan-max-snoc :
+    (pkinds plens pdyn dlens : List ℕ) (j rem : ℕ) →
+    plan-max-from pkinds plens pdyn dlens j (rem + 1)
+    ≡ plan-max-from pkinds plens pdyn dlens j rem
+      + cond (eqb (get_or pkinds (j + rem) 0) 0)
+          (get_or plens (j + rem) 0)
+          (get_or dlens (get_or pdyn (j + rem) 0) 0)
+plan-max-snoc pkinds plens pdyn dlens j zero =
+    let e1 : zero + 1 ≡ 1 = omega in
+    let e2 : j + zero ≡ j = omega in
+    ap (plan-max-from pkinds plens pdyn dlens j) e1
+        ∙ grind only (e2)
+plan-max-snoc pkinds plens pdyn dlens j (suc rem) =
+    let e1 : suc rem + 1 ≡ suc (rem + 1) = omega in
+    let e2 : suc j + rem ≡ j + suc rem = omega in
+    let ih = plan-max-snoc pkinds plens pdyn dlens (suc j) rem in
+    ap (plan-max-from pkinds plens pdyn dlens j) e1 ∙ grind only (ih, e2)
+
+pub plan-max-push-static :
+    (pkinds plens pdyn dlens : List ℕ) (m len : ℕ) →
+    m < length pkinds → m < length plens → m < length pdyn →
+    plan-max-from (set pkinds m 0) (set plens m len) (set pdyn m 0) dlens 0 (m + 1)
+    ≡ plan-max-from pkinds plens pdyn dlens 0 m + len
+plan-max-push-static pkinds plens pdyn dlens m len lk ll ld =
+    let s1 = plan-max-snoc (set pkinds m 0) (set plens m len) (set pdyn m 0) dlens 0 m in
+    let s2 = plan-max-set-beyond pkinds plens pdyn dlens m 0 len 0 0 m omega in
+    let em : 0 + m ≡ m = omega in
+    let ek = get-or-set-same pkinds m 0 0 lk in
+    let el = get-or-set-same plens m len 0 ll in
+    grind only (s1, s2, em, ek, el)
+
+pub plan-max-push-dyn :
+    (pkinds plens pdyn dlens : List ℕ) (m idx : ℕ) →
+    m < length pkinds → m < length plens → m < length pdyn →
+    plan-max-from (set pkinds m 1) (set plens m 0) (set pdyn m idx) dlens 0 (m + 1)
+    ≡ plan-max-from pkinds plens pdyn dlens 0 m + get_or dlens idx 0
+plan-max-push-dyn pkinds plens pdyn dlens m idx lk ll ld =
+    let s1 = plan-max-snoc (set pkinds m 1) (set plens m 0) (set pdyn m idx) dlens 0 m in
+    let s2 = plan-max-set-beyond pkinds plens pdyn dlens m 1 0 idx 0 m omega in
+    let em : 0 + m ≡ m = omega in
+    let ek = get-or-set-same pkinds m 1 0 lk in
+    let ed = get-or-set-same pdyn m idx 0 ld in
+    grind only (s1, s2, em, ek, ed)
+
+-- Index-wise update lemmas for bounds/dyn_valid/kinds_bin
+pub static-bounds-push-static :
+    (m run_start spos : ℕ) (pkinds poffs plens : List ℕ) →
+    run_start ≤ spos → m < length pkinds → m < length poffs → m < length plens →
+    plan-static-prefix-bounds m run_start pkinds poffs plens →
+    plan-static-prefix-bounds (m + 1) spos (set pkinds m 0) (set poffs m run_start) (set plens m (spos - run_start))
+static-bounds-push-static m run_start spos pkinds poffs plens hrun lk lo ll prev j hlt hkj =
+    let cases : (j < m) ⊎ (j ≡ m) = omega in
+    elim cases
+        [ inl lt ↦
+            let ek = get-or-set-other pkinds m j 0 0 (λ eq. omega) in
+            let eo = get-or-set-other poffs m j run_start 0 (λ eq. omega) in
+            let el = get-or-set-other plens m j (spos - run_start) 0 (λ eq. omega) in
+            let hprev = prev j lt (sym ek ∙ hkj) in
+            grind only (hprev, eo, el, hrun)
+        | inr eq ↦
+            let eo = get-or-set-same poffs m run_start 0 lo in
+            let el = get-or-set-same plens m (spos - run_start) 0 ll in
+            grind only (eq, eo, el, hrun)
+        ]
+
+pub static-bounds-push-dyn :
+    (m spos idx : ℕ) (pkinds poffs plens : List ℕ) →
+    m < length pkinds → m < length poffs → m < length plens →
+    plan-static-prefix-bounds m spos pkinds poffs plens →
+    plan-static-prefix-bounds (m + 1) spos (set pkinds m 1) (set poffs m 0) (set plens m 0)
+static-bounds-push-dyn m spos idx pkinds poffs plens lk lo ll prev j hlt hkj =
+    let cases : (j < m) ⊎ (j ≡ m) = omega in
+    elim cases
+        [ inl lt ↦
+            let ek = get-or-set-other pkinds m j 1 0 (λ eq. omega) in
+            let eo = get-or-set-other poffs m j 0 0 (λ eq. omega) in
+            let el = get-or-set-other plens m j 0 0 (λ eq. omega) in
+            let hprev = prev j lt (sym ek ∙ hkj) in
+            grind only (hprev, eo, el)
+        | inr eq ↦
+            let ek = get-or-set-same pkinds m 1 0 lk in
+            absurd (grind only (eq, ek, hkj))
+        ]
+
+pub dyn-valid-push-static :
+    (m n : ℕ) (pkinds pdyn kinds : List ℕ) →
+    m < length pkinds → m < length pdyn →
+    plan-dyn-valid m n pkinds pdyn kinds →
+    plan-dyn-valid (m + 1) n (set pkinds m 0) (set pdyn m 0) kinds
+dyn-valid-push-static m n pkinds pdyn kinds lk ld prev j hlt hkj =
+    let cases : (j < m) ⊎ (j ≡ m) = omega in
+    elim cases
+        [ inl lt ↦
+            let ek = get-or-set-other pkinds m j 0 0 (λ eq. omega) in
+            let ed = get-or-set-other pdyn m j 0 0 (λ eq. omega) in
+            let hprev = prev j lt (sym ek ∙ hkj) in
+            (grind only (hprev.0, ed), grind only (hprev.1, ed))
+        | inr eq ↦
+            let ek = get-or-set-same pkinds m 0 0 lk in
+            absurd (grind only (eq, ek, hkj))
+        ]
+
+pub dyn-valid-push-dyn :
+    (m n idx : ℕ) (pkinds pdyn kinds : List ℕ) →
+    idx < n → get_or kinds idx 2 ≡ 1 →
+    m < length pkinds → m < length pdyn →
+    plan-dyn-valid m n pkinds pdyn kinds →
+    plan-dyn-valid (m + 1) n (set pkinds m 1) (set pdyn m idx) kinds
+dyn-valid-push-dyn m n idx pkinds pdyn kinds hidx hki lk ld prev j hlt hkj =
+    let cases : (j < m) ⊎ (j ≡ m) = omega in
+    elim cases
+        [ inl lt ↦
+            let ek = get-or-set-other pkinds m j 1 0 (λ eq. omega) in
+            let ed = get-or-set-other pdyn m j idx 0 (λ eq. omega) in
+            let hprev = prev j lt (sym ek ∙ hkj) in
+            (grind only (hprev.0, ed), grind only (hprev.1, ed))
+        | inr eq ↦
+            let ed = get-or-set-same pdyn m idx 0 ld in
+            (grind only (eq, ed, hidx), grind only (eq, ed, hki))
+        ]
+
+pub kinds-bin-push :
+    (m val : ℕ) (pkinds : List ℕ) →
+    (val ≡ 0) ⊎ (val ≡ 1) → m < length pkinds →
+    plan-kinds-binary m pkinds →
+    plan-kinds-binary (m + 1) (set pkinds m val)
+kinds-bin-push m val pkinds hval lk prev j hlt =
+    let cases : (j < m) ⊎ (j ≡ m) = omega in
+    elim cases
+        [ inl lt ↦
+            let ek = get-or-set-other pkinds m j val 0 (λ eq. omega) in
+            elim (prev j lt) [ inl z ↦ inl (ek ∙ z) | inr o ↦ inr (ek ∙ o) ]
+        | inr eq ↦
+            let ek = get-or-set-same pkinds m val 0 lk in
+            elim hval [ inl z ↦ inl (grind only (eq, ek, z)) | inr o ↦ inr (grind only (eq, ek, o)) ]
+        ]
+
+pub ruleset default_tactic = (with_elements, with_lists, append-nil, append_assoc)
+
+-- Answer compile_plan_opt goals
+pub compile_plan_opt-copy_into_buf-requires {𝓁} : compile_plan_opt-copy_into_buf-requires-goal {𝓁}
+compile_plan_opt-copy_into_buf-requires known =
+    let hk0 = elem-to-get-or known.args.kinds.now known.loop-i.i known.element-kinds.value 2 known.element-kinds.is in
+    let hk : get_or known.args.kinds.now known.loop-i.i 2 ≡ 0 = hk0 ∙ known.if-kind-eq0.is in
+    let ho = elem-to-get-or known.args.soffs.now known.loop-i.i known.element-soffs.value 0 known.element-soffs.is in
+    let hl = elem-to-get-or known.args.slens.now known.loop-i.i known.element-slens.value 0 known.element-slens.is in
+    let sb = known.requires.7 known.loop-i.i known.loop-i-test.is hk in
+    let ts = total-static-step known.args.kinds.now known.args.slens.now known.loop-i.i known.args.n known.loop-i-test.is in
+    (grind only (sb, ho, hl), grind only (known.loop-i.invariant.8, ts, hk, hl))
+
+pub compile_plan_opt-loop-i-preserved {𝓁} : compile_plan_opt-loop-i-preserved-goal {𝓁}
+compile_plan_opt-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let ts = total-static-step known.args.kinds.now known.args.slens.now known.loop-i.i known.args.n known.loop-i-test.is in
+    let hk0 = elem-to-get-or known.args.kinds.now known.loop-i.i known.element-kinds.value 2 known.element-kinds.is in
+    elim known.if-kind-eq0.branch
+        [ inl w0 ↦
+            let hk : get_or known.args.kinds.now known.loop-i.i 2 ≡ 0 = hk0 ∙ w0.if-kind-eq0.is in
+            let ho = elem-to-get-or known.args.soffs.now known.loop-i.i w0.element-soffs.value 0 w0.element-soffs.is in
+            let hl = elem-to-get-or known.args.slens.now known.loop-i.i w0.element-slens.value 0 w0.element-slens.is in
+            let sb = known.requires.7 known.loop-i.i known.loop-i-test.is hk in
+            let hsl_len : length (slice-bytes known.args.sbuf.now w0.element-soffs.value w0.element-slens.value) ≡ w0.element-slens.value =
+                grind only (lengths, sb, ho, hl) in
+            let hspos_le : known.loop-i.spos ≤ length known.loop-i.pbuf = omega only inv.8 in
+            let htake = take-prefix-of-copy known.loop-i.pbuf w0.borrow-copy_into_buf.new
+                (slice-bytes known.args.sbuf.now w0.element-soffs.value w0.element-slens.value)
+                known.loop-i.spos w0.element-slens.value hspos_le w0.copy_into_buf.ensures.take_eq in
+            let htake_r : take known.loop-i.run_start w0.borrow-copy_into_buf.new ≡ take known.loop-i.run_start known.loop-i.pbuf =
+                same_elements (take known.loop-i.run_start w0.borrow-copy_into_buf.new) (take known.loop-i.run_start known.loop-i.pbuf) λ k.
+                    let cases : (k < known.loop-i.run_start) ⊎ (known.loop-i.run_start ≤ k) = omega in
+                    elim cases
+                        [ inl lt ↦
+                            at_take w0.borrow-copy_into_buf.new known.loop-i.run_start k lt
+                                ∙ sym (at_take w0.borrow-copy_into_buf.new known.loop-i.spos k omega)
+                                ∙ ap (λ z. get_elem? z k) htake
+                                ∙ at_take known.loop-i.pbuf known.loop-i.spos k omega
+                                ∙ sym (at_take known.loop-i.pbuf known.loop-i.run_start k lt)
+                        | inr ge ↦
+                            let l1 : length (take known.loop-i.run_start w0.borrow-copy_into_buf.new) ≤ k = grind only (lengths, ge) in
+                            let l2 : length (take known.loop-i.run_start known.loop-i.pbuf) ≤ k = grind only (lengths, ge) in
+                            get_elem?-eq-none (take known.loop-i.run_start w0.borrow-copy_into_buf.new) l1
+                                ∙ sym (get_elem?-eq-none (take known.loop-i.run_start known.loop-i.pbuf) l2)
+                        ] in
+            let hslice = slice-append-of-copy known.loop-i.pbuf w0.borrow-copy_into_buf.new
+                (slice-bytes known.args.sbuf.now w0.element-soffs.value w0.element-slens.value)
+                known.loop-i.run_start known.loop-i.spos w0.element-slens.value
+                inv.1 hspos_le hsl_len w0.copy_into_buf.ensures.take_eq in
+            ( omega
+            , grind only (inv.1, w0.spos.is, w0.spos-is, w0.run_start-is)
+            , grind only (inv.2, w0.m-is, w0.spos.is, w0.spos-is, w0.run_start-is, known.i.is)
+            , grind only (inv.3, w0.pkinds-is)
+            , grind only (inv.4, w0.poffs-is)
+            , grind only (inv.5, w0.plens-is)
+            , grind only (inv.6, w0.pdyn-is)
+            , grind only (inv.7, w0.copy_into_buf.ensures.len_eq, w0.pbuf-is)
+            , grind only (inv.8, ts, hk, hl, w0.spos.is, w0.spos-is, w0.copy_into_buf.ensures.len_eq, w0.pbuf-is, known.i.is)
+            , grind only (inv.9, w0.m-is, w0.run_start-is, w0.pkinds-is, w0.poffs-is, w0.plens-is)
+            , grind only (inv.10, w0.m-is, w0.pkinds-is, w0.pdyn-is)
+            , grind only (inv.11, w0.m-is, w0.pkinds-is)
+            , λ dlens.
+                let tm = total-max-step known.args.kinds.now known.args.slens.now dlens known.loop-i.i known.args.n known.loop-i-test.is in
+                grind only (inv.12 dlens, inv.1, tm, hk, hl, w0.m-is, w0.pkinds-is, w0.plens-is, w0.pdyn-is, w0.spos.is, w0.spos-is, w0.run_start-is, known.i.is)
+            , λ dp doffs dlens dbuf.
+                let ev = eval-items-step [] known.args.kinds.now known.args.soffs.now known.args.slens.now known.args.sbuf.now
+                    dp doffs dlens dbuf known.loop-i.i known.args.n known.loop-i-test.is in
+                let tail_new = slice-bytes w0.borrow-copy_into_buf.new known.loop-i.run_start (w0.spos.result - known.loop-i.run_start)
+                    ++ eval-items-k [] known.args.kinds.now known.args.soffs.now known.args.slens.now known.args.sbuf.now
+                        dp doffs dlens dbuf known.i.result (known.args.n - known.i.result) in
+                let h_cong = eval-plan-k-pbuf-cong tail_new known.loop-i.pkinds known.loop-i.poffs known.loop-i.plens known.loop-i.pdyn
+                    w0.borrow-copy_into_buf.new known.loop-i.pbuf dp doffs dlens dbuf known.loop-i.run_start 0 known.loop-i.m
+                    (λ k _ hi hkz. inv.9 k omega hkz) htake_r in
+                let h_tail : tail_new ≡
+                    slice-bytes known.loop-i.pbuf known.loop-i.run_start (known.loop-i.spos - known.loop-i.run_start)
+                    ++ eval-items-k [] known.args.kinds.now known.args.soffs.now known.args.slens.now known.args.sbuf.now
+                        dp doffs dlens dbuf known.loop-i.i (known.args.n - known.loop-i.i) =
+                    grind only (hslice, ev, hk, ho, hl, w0.spos.is, known.i.is, append_assoc) in
+                grind only (h_cong, h_tail, inv.13 dp doffs dlens dbuf, w0.m-is, w0.pkinds-is, w0.poffs-is, w0.plens-is, w0.pdyn-is, w0.pbuf-is, w0.spos-is, w0.run_start-is)
+            )
+        | inr w0 ↦
+            elim w0.if-kind-eq1.branch
+                [ inl w1 ↦
+                    let hk : get_or known.args.kinds.now known.loop-i.i 2 ≡ 1 = hk0 ∙ w1.if-kind-eq1.is in
+                    -- First handle the optional flush (w1.if-run_start-spos), producing mid state, then emit dynamic entry
+                    let m1 = w1.if-run_start-spos.m in
+                    let pk1 = w1.if-run_start-spos.pkinds in
+                    let po1 = w1.if-run_start-spos.poffs in
+                    let pl1 = w1.if-run_start-spos.plens in
+                    let pd1 = w1.if-run_start-spos.pdyn in
+                    let lk1 : m1 < length pk1 = at_bound pk1 m1 w1.element-pkinds.is in
+                    let lo1 : m1 < length po1 = at_bound po1 m1 w1.element-poffs.is in
+                    let ll1 : m1 < length pl1 = at_bound pl1 m1 w1.element-plens.is in
+                    let ld1 : m1 < length pd1 = at_bound pd1 m1 w1.element-pdyn.is in
+                    let h_mid :
+                        (m1 ≤ known.loop-i.i)
+                        × (w1.if-run_start-spos.run_start ≡ known.loop-i.spos)
+                        × plan-static-prefix-bounds m1 known.loop-i.spos pk1 po1 pl1
+                        × plan-dyn-valid m1 known.args.n pk1 pd1 known.args.kinds.now
+                        × plan-kinds-binary m1 pk1
+                        × ((dlens : List ℕ) →
+                            plan-max-from pk1 pl1 pd1 dlens 0 m1
+                            + total-max-from known.args.kinds.now known.args.slens.now dlens known.loop-i.i (known.args.n - known.loop-i.i)
+                            ≤ total-max-from known.args.kinds.now known.args.slens.now dlens 0 known.args.n)
+                        × ((dp doffs dlens dbuf : List ℕ) →
+                            eval-plan-k
+                                (eval-items-k [] known.args.kinds.now known.args.soffs.now known.args.slens.now known.args.sbuf.now
+                                    dp doffs dlens dbuf known.loop-i.i (known.args.n - known.loop-i.i))
+                                pk1 po1 pl1 pd1 known.loop-i.pbuf dp doffs dlens dbuf 0 m1
+                            ≡ eval-items known.args.n known.args.kinds.now known.args.soffs.now known.args.slens.now known.args.sbuf.now
+                                dp doffs dlens dbuf) =
+                        elim w1.if-run_start-spos.branch
+                            [ inl wf ↦
+                                let lk0 = at_bound known.loop-i.pkinds known.loop-i.m wf.element-pkinds.is in
+                                let lo0 = at_bound known.loop-i.poffs known.loop-i.m wf.element-poffs.is in
+                                let ll0 = at_bound known.loop-i.plens known.loop-i.m wf.element-plens.is in
+                                let ld0 = at_bound known.loop-i.pdyn known.loop-i.m wf.element-pdyn.is in
+                                let hs = static-bounds-push-static known.loop-i.m known.loop-i.run_start known.loop-i.spos
+                                    known.loop-i.pkinds known.loop-i.poffs known.loop-i.plens inv.1 lk0 lo0 ll0 inv.9 in
+                                let hd = dyn-valid-push-static known.loop-i.m known.args.n
+                                    known.loop-i.pkinds known.loop-i.pdyn known.args.kinds.now lk0 ld0 inv.10 in
+                                let hb = kinds-bin-push known.loop-i.m 0 known.loop-i.pkinds (inl refl) lk0 inv.11 in
+                                ( grind only (inv.2, wf.if-run_start-spos.is, wf.m.is, wf.m-is)
+                                , wf.run_start-is
+                                , grind only (hs, wf.m.is, wf.m-is, wf.pkinds-is, wf.poffs-is, wf.plens-is)
+                                , grind only (hd, wf.m.is, wf.m-is, wf.pkinds-is, wf.pdyn-is)
+                                , grind only (hb, wf.m.is, wf.m-is, wf.pkinds-is)
+                                , λ dlens.
+                                    let pm = plan-max-push-static known.loop-i.pkinds known.loop-i.plens known.loop-i.pdyn dlens
+                                        known.loop-i.m (known.loop-i.spos - known.loop-i.run_start) lk0 ll0 ld0 in
+                                    grind only (inv.12 dlens, pm, wf.m.is, wf.m-is, wf.pkinds-is, wf.plens-is, wf.pdyn-is)
+                                , λ dp doffs dlens dbuf.
+                                    let tail_i = eval-items-k [] known.args.kinds.now known.args.soffs.now known.args.slens.now known.args.sbuf.now
+                                        dp doffs dlens dbuf known.loop-i.i (known.args.n - known.loop-i.i) in
+                                    let ep = eval-plan-k-push-static tail_i known.loop-i.pkinds known.loop-i.poffs known.loop-i.plens known.loop-i.pdyn
+                                        known.loop-i.pbuf dp doffs dlens dbuf known.loop-i.m known.loop-i.run_start (known.loop-i.spos - known.loop-i.run_start)
+                                        lk0 lo0 ll0 ld0 in
+                                    grind only (ep, inv.13 dp doffs dlens dbuf, wf.m.is, wf.m-is, wf.pkinds-is, wf.poffs-is, wf.plens-is, wf.pdyn-is)
+                                )
+                            | inr wf ↦
+                                let heq : known.loop-i.run_start ≡ known.loop-i.spos = omega only (inv.1, wf.if-run_start-spos.is) in
+                                let hsub : known.loop-i.spos - known.loop-i.run_start ≡ 0 = omega only heq in
+                                ( grind only (inv.2, wf.m-is)
+                                , wf.run_start-is ∙ heq
+                                , grind only (inv.9, heq, wf.m-is, wf.pkinds-is, wf.poffs-is, wf.plens-is)
+                                , grind only (inv.10, wf.m-is, wf.pkinds-is, wf.pdyn-is)
+                                , grind only (inv.11, wf.m-is, wf.pkinds-is)
+                                , λ dlens. grind only (inv.12 dlens, hsub, wf.m-is, wf.pkinds-is, wf.plens-is, wf.pdyn-is)
+                                , λ dp doffs dlens dbuf.
+                                    let h0 = slice-empty known.loop-i.pbuf known.loop-i.run_start in
+                                    grind only (inv.13 dp doffs dlens dbuf, hsub, h0, wf.m-is, wf.pkinds-is, wf.poffs-is, wf.plens-is, wf.pdyn-is)
+                                )
+                            ] in
+                    let hs2 = static-bounds-push-dyn m1 known.loop-i.spos known.loop-i.i pk1 po1 pl1 lk1 lo1 ll1 h_mid.2 in
+                    let hd2 = dyn-valid-push-dyn m1 known.args.n known.loop-i.i pk1 pd1 known.args.kinds.now known.loop-i-test.is hk lk1 ld1 h_mid.3 in
+                    let hb2 = kinds-bin-push m1 1 pk1 (inr refl) lk1 h_mid.4 in
+                    ( omega
+                    , grind only (h_mid.1, w0.spos-is, w1.run_start-is, w0.run_start-is)
+                    , grind only (h_mid.0, h_mid.1, w1.m.is, w1.m-is, w0.m-is, w0.spos-is, w1.run_start-is, w0.run_start-is, known.i.is)
+                    , grind only (inv.3, w1.if-run_start-spos.pkinds-keeps_length, w1.pkinds-is, w0.pkinds-is, lengths)
+                    , grind only (inv.4, w1.if-run_start-spos.poffs-keeps_length, w1.poffs-is, w0.poffs-is, lengths)
+                    , grind only (inv.5, w1.if-run_start-spos.plens-keeps_length, w1.plens-is, w0.plens-is, lengths)
+                    , grind only (inv.6, w1.if-run_start-spos.pdyn-keeps_length, w1.pdyn-is, w0.pdyn-is, lengths)
+                    , grind only (inv.7, w0.pbuf-is)
+                    , grind only (inv.8, ts, hk, w0.spos-is, w0.pbuf-is, known.i.is)
+                    , grind only (hs2, h_mid.1, w1.m.is, w1.m-is, w0.m-is, w1.pkinds-is, w0.pkinds-is, w1.poffs-is, w0.poffs-is, w1.plens-is, w0.plens-is, w1.run_start-is, w0.run_start-is)
+                    , grind only (hd2, w1.m.is, w1.m-is, w0.m-is, w1.pkinds-is, w0.pkinds-is, w1.pdyn-is, w0.pdyn-is)
+                    , grind only (hb2, w1.m.is, w1.m-is, w0.m-is, w1.pkinds-is, w0.pkinds-is)
+                    , λ dlens.
+                        let tm = total-max-step known.args.kinds.now known.args.slens.now dlens known.loop-i.i known.args.n known.loop-i-test.is in
+                        let pm = plan-max-push-dyn pk1 pl1 pd1 dlens m1 known.loop-i.i lk1 ll1 ld1 in
+                        grind only (h_mid.5 dlens, h_mid.1, tm, pm, hk, w1.m.is, w1.m-is, w0.m-is, w1.pkinds-is, w0.pkinds-is, w1.plens-is, w0.plens-is, w1.pdyn-is, w0.pdyn-is, w0.spos-is, w1.run_start-is, w0.run_start-is, known.i.is)
+                    , λ dp doffs dlens dbuf.
+                        let ev = eval-items-step [] known.args.kinds.now known.args.soffs.now known.args.slens.now known.args.sbuf.now
+                            dp doffs dlens dbuf known.loop-i.i known.args.n known.loop-i-test.is in
+                        let tail_next = eval-items-k [] known.args.kinds.now known.args.soffs.now known.args.slens.now known.args.sbuf.now
+                            dp doffs dlens dbuf known.i.result (known.args.n - known.i.result) in
+                        let ep = eval-plan-k-push-dyn tail_next pk1 po1 pl1 pd1 known.loop-i.pbuf dp doffs dlens dbuf m1 known.loop-i.i lk1 lo1 ll1 ld1 in
+                        let h0 = slice-empty known.loop-i.pbuf known.loop-i.spos in
+                        grind only (ep, h_mid.6 dp doffs dlens dbuf, ev, hk, h_mid.1, h0, w1.m.is, w1.m-is, w0.m-is, w1.pkinds-is, w0.pkinds-is, w1.poffs-is, w0.poffs-is, w1.plens-is, w0.plens-is, w1.pdyn-is, w0.pdyn-is, w0.pbuf-is, w0.spos-is, w1.run_start-is, w0.run_start-is, known.i.is)
+                    )
+                | inr w1 ↦
+                    ( omega
+                    , grind only (inv.1, w0.spos-is, w1.run_start-is, w0.run_start-is)
+                    , grind only (inv.2, w1.m-is, w0.m-is, w0.spos-is, w1.run_start-is, w0.run_start-is, known.i.is)
+                    , grind only (inv.3, w1.pkinds-is, w0.pkinds-is)
+                    , grind only (inv.4, w1.poffs-is, w0.poffs-is)
+                    , grind only (inv.5, w1.plens-is, w0.plens-is)
+                    , grind only (inv.6, w1.pdyn-is, w0.pdyn-is)
+                    , grind only (inv.7, w0.pbuf-is)
+                    , grind only (inv.8, ts, hk0, w0.if-kind-eq0.is, w0.spos-is, w0.pbuf-is, known.i.is)
+                    , grind only (inv.9, w1.m-is, w0.m-is, w1.run_start-is, w0.run_start-is, w1.pkinds-is, w0.pkinds-is, w1.poffs-is, w0.poffs-is, w1.plens-is, w0.plens-is)
+                    , grind only (inv.10, w1.m-is, w0.m-is, w1.pkinds-is, w0.pkinds-is, w1.pdyn-is, w0.pdyn-is)
+                    , grind only (inv.11, w1.m-is, w0.m-is, w1.pkinds-is, w0.pkinds-is)
+                    , λ dlens.
+                        let tm = total-max-step known.args.kinds.now known.args.slens.now dlens known.loop-i.i known.args.n known.loop-i-test.is in
+                        grind only (inv.12 dlens, tm, hk0, w0.if-kind-eq0.is, w1.if-kind-eq1.is, w1.m-is, w0.m-is, w1.pkinds-is, w0.pkinds-is, w1.plens-is, w0.plens-is, w1.pdyn-is, w0.pdyn-is, w0.spos-is, w1.run_start-is, w0.run_start-is, known.i.is)
+                    , λ dp doffs dlens dbuf.
+                        let ev = eval-items-step [] known.args.kinds.now known.args.soffs.now known.args.slens.now known.args.sbuf.now
+                            dp doffs dlens dbuf known.loop-i.i known.args.n known.loop-i-test.is in
+                        grind only (inv.13 dp doffs dlens dbuf, ev, hk0, w0.if-kind-eq0.is, w1.if-kind-eq1.is, w1.m-is, w0.m-is, w1.pkinds-is, w0.pkinds-is, w1.poffs-is, w0.poffs-is, w1.plens-is, w0.plens-is, w1.pdyn-is, w0.pdyn-is, w0.pbuf-is, w0.spos-is, w1.run_start-is, w0.run_start-is, known.i.is)
+                    )
+                ]
+        ]
+
+pub compile_plan_opt-returns-clause-bounds {𝓁} : compile_plan_opt-returns-clause-bounds-goal {𝓁}
+compile_plan_opt-returns-clause-bounds known =
+    let inv = known.loop-i.invariant in
+    let hspos_le : known.loop-i.spos ≤ length known.loop-i.pbuf = omega only inv.8 in
+    elim known.if-run_start-spos-2.branch
+        [ inl wf ↦
+            let lk0 = at_bound known.loop-i.pkinds known.loop-i.m wf.element-pkinds.is in
+            let lo0 = at_bound known.loop-i.poffs known.loop-i.m wf.element-poffs.is in
+            let ll0 = at_bound known.loop-i.plens known.loop-i.m wf.element-plens.is in
+            let ld0 = at_bound known.loop-i.pdyn known.loop-i.m wf.element-pdyn.is in
+            let hs = static-bounds-push-static known.loop-i.m known.loop-i.run_start known.loop-i.spos
+                known.loop-i.pkinds known.loop-i.poffs known.loop-i.plens inv.1 lk0 lo0 ll0 inv.9 in
+            let hd = dyn-valid-push-static known.loop-i.m known.args.n
+                known.loop-i.pkinds known.loop-i.pdyn known.args.kinds.now lk0 ld0 inv.10 in
+            ( λ j hlt hkj.
+                let h = hs j (grind only (hlt, wf.m.is, wf.m-is)) (grind only (hkj, known.end-pkinds, wf.pkinds-is)) in
+                grind only (h, hspos_le, known.end-poffs, wf.poffs-is, known.end-plens, wf.plens-is, known.end-pbuf)
+            , λ j hlt hkj.
+                let h = hd j (grind only (hlt, wf.m.is, wf.m-is)) (grind only (hkj, known.end-pkinds, wf.pkinds-is)) in
+                grind only (h.0, known.end-pdyn, wf.pdyn-is)
+            )
+        | inr wf ↦
+            ( λ j hlt hkj.
+                let h = inv.9 j (grind only (hlt, wf.m-is)) (grind only (hkj, known.end-pkinds, wf.pkinds-is)) in
+                grind only (h, inv.1, hspos_le, known.end-poffs, wf.poffs-is, known.end-plens, wf.plens-is, known.end-pbuf)
+            , λ j hlt hkj.
+                let h = inv.10 j (grind only (hlt, wf.m-is)) (grind only (hkj, known.end-pkinds, wf.pkinds-is)) in
+                grind only (h.0, known.end-pdyn, wf.pdyn-is)
+            )
+        ]
+
+pub compile_plan_opt-returns-clause-dyn_valid {𝓁} : compile_plan_opt-returns-clause-dyn_valid-goal {𝓁}
+compile_plan_opt-returns-clause-dyn_valid known =
+    let inv = known.loop-i.invariant in
+    elim known.if-run_start-spos-2.branch
+        [ inl wf ↦
+            let lk0 = at_bound known.loop-i.pkinds known.loop-i.m wf.element-pkinds.is in
+            let ld0 = at_bound known.loop-i.pdyn known.loop-i.m wf.element-pdyn.is in
+            let hd = dyn-valid-push-static known.loop-i.m known.args.n
+                known.loop-i.pkinds known.loop-i.pdyn known.args.kinds.now lk0 ld0 inv.10 in
+            grind only (hd, wf.m.is, wf.m-is, known.end-pkinds, wf.pkinds-is, known.end-pdyn, wf.pdyn-is)
+        | inr wf ↦
+            grind only (inv.10, wf.m-is, known.end-pkinds, wf.pkinds-is, known.end-pdyn, wf.pdyn-is)
+        ]
+
+pub compile_plan_opt-returns-clause-kinds_bin {𝓁} : compile_plan_opt-returns-clause-kinds_bin-goal {𝓁}
+compile_plan_opt-returns-clause-kinds_bin known =
+    let inv = known.loop-i.invariant in
+    elim known.if-run_start-spos-2.branch
+        [ inl wf ↦
+            let lk0 = at_bound known.loop-i.pkinds known.loop-i.m wf.element-pkinds.is in
+            let hb = kinds-bin-push known.loop-i.m 0 known.loop-i.pkinds (inl refl) lk0 inv.11 in
+            grind only (hb, wf.m.is, wf.m-is, known.end-pkinds, wf.pkinds-is)
+        | inr wf ↦
+            grind only (inv.11, wf.m-is, known.end-pkinds, wf.pkinds-is)
+        ]
+
+pub compile_plan_opt-returns-clause-max_le {𝓁} : compile_plan_opt-returns-clause-max_le-goal {𝓁}
+compile_plan_opt-returns-clause-max_le known dlens =
+    let inv = known.loop-i.invariant in
+    let hrem : known.args.n - known.loop-i.i ≡ 0 = omega only (inv.0, known.loop-i-test.is) in
+    elim known.if-run_start-spos-2.branch
+        [ inl wf ↦
+            let lk0 = at_bound known.loop-i.pkinds known.loop-i.m wf.element-pkinds.is in
+            let ll0 = at_bound known.loop-i.plens known.loop-i.m wf.element-plens.is in
+            let ld0 = at_bound known.loop-i.pdyn known.loop-i.m wf.element-pdyn.is in
+            let pm = plan-max-push-static known.loop-i.pkinds known.loop-i.plens known.loop-i.pdyn dlens
+                known.loop-i.m (known.loop-i.spos - known.loop-i.run_start) lk0 ll0 ld0 in
+            grind only (inv.12 dlens, hrem, pm, wf.m.is, wf.m-is, known.end-pkinds, wf.pkinds-is, known.end-plens, wf.plens-is, known.end-pdyn, wf.pdyn-is)
+        | inr wf ↦
+            let hsub : known.loop-i.spos - known.loop-i.run_start ≡ 0 = omega only (inv.1, wf.if-run_start-spos-2.is) in
+            grind only (inv.12 dlens, hrem, hsub, wf.m-is, known.end-pkinds, wf.pkinds-is, known.end-plens, wf.plens-is, known.end-pdyn, wf.pdyn-is)
+        ]
+
+pub compile_plan_opt-returns-clause-equiv {𝓁} : compile_plan_opt-returns-clause-equiv-goal {𝓁}
+compile_plan_opt-returns-clause-equiv known dp doffs dlens dbuf =
+    let inv = known.loop-i.invariant in
+    let hrem : known.args.n - known.loop-i.i ≡ 0 = omega only (inv.0, known.loop-i-test.is) in
+    elim known.if-run_start-spos-2.branch
+        [ inl wf ↦
+            let lk0 = at_bound known.loop-i.pkinds known.loop-i.m wf.element-pkinds.is in
+            let lo0 = at_bound known.loop-i.poffs known.loop-i.m wf.element-poffs.is in
+            let ll0 = at_bound known.loop-i.plens known.loop-i.m wf.element-plens.is in
+            let ld0 = at_bound known.loop-i.pdyn known.loop-i.m wf.element-pdyn.is in
+            let ep = eval-plan-k-push-static [] known.loop-i.pkinds known.loop-i.poffs known.loop-i.plens known.loop-i.pdyn
+                known.loop-i.pbuf dp doffs dlens dbuf known.loop-i.m known.loop-i.run_start (known.loop-i.spos - known.loop-i.run_start)
+                lk0 lo0 ll0 ld0 in
+            grind only (ep, inv.13 dp doffs dlens dbuf, hrem, append-nil, wf.m.is, wf.m-is, known.end-pkinds, wf.pkinds-is, known.end-poffs, wf.poffs-is, known.end-plens, wf.plens-is, known.end-pdyn, wf.pdyn-is, known.end-pbuf)
+        | inr wf ↦
+            let hsub : known.loop-i.spos - known.loop-i.run_start ≡ 0 = omega only (inv.1, wf.if-run_start-spos-2.is) in
+            let h0 = slice-empty known.loop-i.pbuf known.loop-i.run_start in
+            grind only (inv.13 dp doffs dlens dbuf, hrem, hsub, h0, append-nil, wf.m-is, known.end-pkinds, wf.pkinds-is, known.end-poffs, wf.poffs-is, known.end-plens, wf.plens-is, known.end-pdyn, wf.pdyn-is, known.end-pbuf)
+        ]

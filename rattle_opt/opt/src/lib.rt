@@ -1,0 +1,245 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Optimized Rattle model of `express_line.nvim` statusline plan compilation & rendering.
+//!
+//! Coalesces adjacent static string items (and invalid items, which resolve to `""`)
+//! once into contiguous pre-concatenated static runs in `pbuf`, then renders directly
+//! from the compact plan without re-scanning coalesced items.
+
+ghost {
+    from Rattle.el_base.specs use
+        dyn-bounds as dyn_bounds,
+        eval-items as eval_items,
+        eval-plan as eval_plan,
+        plan-bounds as plan_bounds,
+        plan-max-from as plan_max_from,
+        static-bounds as static_bounds,
+        total-max-from as total_max_from,
+        total-static-from as total_static_from
+};
+ghost { from native.List use get_or };
+
+#[total]
+pub fn compile_plan_opt(
+    n: usize,
+    kinds: &[u8],
+    soffs: &[usize],
+    slens: &[usize],
+    sbuf: &[u8],
+    pkinds: &mut [u8],
+    poffs: &mut [usize],
+    plens: &mut [usize],
+    pdyn: &mut [usize],
+    pbuf: &mut [u8],
+) -> usize
+    requires {
+        (n ≤ length kinds.now)
+        × (n ≤ length soffs.now)
+        × (n ≤ length slens.now)
+        × (n ≤ length pkinds.old)
+        × (n ≤ length poffs.old)
+        × (n ≤ length plens.old)
+        × (n ≤ length pdyn.old)
+        × static_bounds n kinds.now soffs.now slens.now sbuf.now
+        × (total_static_from kinds.now slens.now 0 n ≤ length pbuf.old)
+    }
+    ensures len_le { result ≤ n }
+    ensures lens_eq {
+        (length pkinds.new ≡ length pkinds.old)
+        × (length poffs.new ≡ length poffs.old)
+        × (length plens.new ≡ length plens.old)
+        × (length pdyn.new ≡ length pdyn.old)
+        × (length pbuf.new ≡ length pbuf.old)
+    }
+    ensures bounds {
+        plan_bounds result n pkinds.new poffs.new plens.new pdyn.new pbuf.new
+    }
+    ensures dyn_valid {
+        specs.plan-dyn-valid result n pkinds.new pdyn.new kinds.now
+    }
+    ensures kinds_bin {
+        specs.plan-kinds-binary result pkinds.new
+    }
+    ensures max_le {
+        specs.plan-max-le-all result n pkinds.new plens.new pdyn.new kinds.now slens.now
+    }
+    ensures equiv {
+        specs.plan-equiv-all result n pkinds.new poffs.new plens.new pdyn.new pbuf.new
+            kinds.now soffs.now slens.now sbuf.now
+    }
+{
+    let mut i: usize = 0;
+    let mut m: usize = 0;
+    let mut spos: usize = 0;
+    let mut run_start: usize = 0;
+
+    while i < n {
+        let kind = kinds[i];
+        if kind == 0 {
+            let off = soffs[i];
+            let len = slens[i];
+            el_base::copy_into_buf(sbuf, off, len, pbuf, spos);
+            spos += len;
+        } else if kind == 1 {
+            if run_start < spos {
+                pkinds[m] = 0;
+                poffs[m] = run_start;
+                plens[m] = spos - run_start;
+                pdyn[m] = 0;
+                m += 1;
+                run_start = spos;
+            }
+            pkinds[m] = 1;
+            poffs[m] = 0;
+            plens[m] = 0;
+            pdyn[m] = i;
+            m += 1;
+        }
+        i += 1;
+    }
+
+    if run_start < spos {
+        pkinds[m] = 0;
+        poffs[m] = run_start;
+        plens[m] = spos - run_start;
+        pdyn[m] = 0;
+        m += 1;
+    }
+
+    m
+}
+
+#[total]
+pub fn render_plan_opt(
+    m: usize,
+    n: usize,
+    pkinds: &[u8],
+    poffs: &[usize],
+    plens: &[usize],
+    pdyn: &[usize],
+    pbuf: &[u8],
+    dp: &[u8],
+    doffs: &[usize],
+    dlens: &[usize],
+    dbuf: &[u8],
+    out: &mut [u8],
+) -> usize
+    requires {
+        (m ≤ length pkinds.now)
+        × (m ≤ length poffs.now)
+        × (m ≤ length plens.now)
+        × (m ≤ length pdyn.now)
+        × (n ≤ length dp.now)
+        × (n ≤ length doffs.now)
+        × (n ≤ length dlens.now)
+        × plan_bounds m n pkinds.now poffs.now plens.now pdyn.now pbuf.now
+        × specs.plan-kinds-binary m pkinds.now
+        × ((j : ℕ) → j < m → get_or pkinds.now j 0 ≡ 1 →
+            (get_or pdyn.now j 0 < n)
+            × (get_or doffs.now (get_or pdyn.now j 0) 0 + get_or dlens.now (get_or pdyn.now j 0) 0 ≤ length dbuf.now))
+        × (plan_max_from pkinds.now plens.now pdyn.now dlens.now 0 m ≤ length out.old)
+    }
+    ensures len_eq { length out.new ≡ length out.old }
+    ensures cap_le { result ≤ length out.new }
+    ensures exact {
+        take result out.new
+            ≡ eval_plan m pkinds.now poffs.now plens.now pdyn.now pbuf.now dp.now doffs.now dlens.now dbuf.now
+    }
+{
+    let mut j: usize = 0;
+    let mut pos: usize = 0;
+    while j < m {
+        if pkinds[j] == 0 {
+            let off = poffs[j];
+            let len = plens[j];
+            el_base::copy_into_buf(pbuf, off, len, out, pos);
+            pos += len;
+        } else {
+            let idx = pdyn[j];
+            if dp[idx] == 0 {
+                return pos;
+            }
+            let off = doffs[idx];
+            let len = dlens[idx];
+            el_base::copy_into_buf(dbuf, off, len, out, pos);
+            pos += len;
+        }
+        j += 1;
+    }
+    pos
+}
+
+#[total]
+pub fn compile_and_render_opt(
+    n: usize,
+    kinds: &[u8],
+    soffs: &[usize],
+    slens: &[usize],
+    sbuf: &[u8],
+    dp: &[u8],
+    doffs: &[usize],
+    dlens: &[usize],
+    dbuf: &[u8],
+    pkinds: &mut [u8],
+    poffs: &mut [usize],
+    plens: &mut [usize],
+    pdyn: &mut [usize],
+    pbuf: &mut [u8],
+    out: &mut [u8],
+) -> usize
+    requires {
+        (n ≤ length kinds.now)
+        × (n ≤ length soffs.now)
+        × (n ≤ length slens.now)
+        × (n ≤ length dp.now)
+        × (n ≤ length doffs.now)
+        × (n ≤ length dlens.now)
+        × (n ≤ length pkinds.old)
+        × (n ≤ length poffs.old)
+        × (n ≤ length plens.old)
+        × (n ≤ length pdyn.old)
+        × static_bounds n kinds.now soffs.now slens.now sbuf.now
+        × dyn_bounds n kinds.now doffs.now dlens.now dbuf.now
+        × (total_static_from kinds.now slens.now 0 n ≤ length pbuf.old)
+        × (total_max_from kinds.now slens.now dlens.now 0 n ≤ length out.old)
+    }
+    ensures len_eq { length out.new ≡ length out.old }
+    ensures cap_le { result ≤ length out.new }
+    ensures exact {
+        take result out.new
+            ≡ eval_items n kinds.now soffs.now slens.now sbuf.now dp.now doffs.now dlens.now dbuf.now
+    }
+{
+    let m = compile_plan_opt(n, kinds, soffs, slens, sbuf, pkinds, poffs, plens, pdyn, pbuf);
+    render_plan_opt(m, n, pkinds, poffs, plens, pdyn, pbuf, dp, doffs, dlens, dbuf, out)
+}
+
+#[test]
+fn test_compile_and_render_opt_smoke() {
+    let kinds: [u8; 7] = [0, 2, 0, 1, 0, 0, 0];
+    let soffs: [usize; 7] = [0, 0, 2, 0, 5, 6, 8];
+    let slens: [usize; 7] = [2, 0, 3, 0, 1, 2, 1];
+    let sbuf: [u8; 9] = [91, 78, 93, 32, 45, 58, 37, 108, 93];
+    let dp: [u8; 7] = [0, 0, 0, 1, 0, 0, 0];
+    let doffs: [usize; 7] = [0, 0, 0, 0, 0, 0, 0];
+    let dlens: [usize; 7] = [0, 0, 0, 2, 0, 0, 0];
+    let dbuf: [u8; 2] = [111, 107];
+    let mut pkinds: [u8; 7] = [0; 7];
+    let mut poffs: [usize; 7] = [0; 7];
+    let mut plens: [usize; 7] = [0; 7];
+    let mut pdyn: [usize; 7] = [0; 7];
+    let mut pbuf: [u8; 16] = [0; 16];
+    let mut out_opt: [u8; 16] = [0; 16];
+
+    let n_opt = compile_and_render_opt(
+        7, &kinds, &soffs, &slens, &sbuf,
+        &dp, &doffs, &dlens, &dbuf,
+        &mut pkinds, &mut poffs, &mut plens, &mut pdyn, &mut pbuf, &mut out_opt,
+    );
+    assert!(n_opt == 11);
+    assert!(out_opt[0] == 91);
+    assert!(out_opt[5] == 111);
+    assert!(out_opt[6] == 107);
+    assert!(out_opt[10] == 93);
+}

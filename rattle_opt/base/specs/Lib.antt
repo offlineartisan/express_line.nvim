@@ -1,0 +1,79 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, get_or
+
+abbrev pub slice-bytes : List ℕ → ℕ → ℕ → List ℕ
+slice-bytes buf off len = take len (drop off buf)
+
+abbrev pub eval-items-k :
+    List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → List ℕ
+eval-items-k tail _ _ _ _ _ _ _ _ _ zero = tail
+eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf i (suc rem) =
+    cond (eqb (get_or kinds i 2) 0)
+        (slice-bytes sbuf (get_or soffs i 0) (get_or slens i 0)
+            ++ eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf (suc i) rem)
+        (cond (eqb (get_or kinds i 2) 1)
+            (cond (eqb (get_or dp i 0) 0)
+                []
+                (slice-bytes dbuf (get_or doffs i 0) (get_or dlens i 0)
+                    ++ eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf (suc i) rem))
+            (eval-items-k tail kinds soffs slens sbuf dp doffs dlens dbuf (suc i) rem))
+
+abbrev pub eval-items :
+    ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+eval-items n kinds soffs slens sbuf dp doffs dlens dbuf =
+    eval-items-k [] kinds soffs slens sbuf dp doffs dlens dbuf 0 n
+
+abbrev pub eval-plan-k :
+    List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → List ℕ
+eval-plan-k tail _ _ _ _ _ _ _ _ _ _ zero = tail
+eval-plan-k tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf i (suc rem) =
+    cond (eqb (get_or pkinds i 0) 0)
+        (slice-bytes pbuf (get_or poffs i 0) (get_or plens i 0)
+            ++ eval-plan-k tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf (suc i) rem)
+        (cond (eqb (get_or dp (get_or pdyn i 0) 0) 0)
+            []
+            (slice-bytes dbuf (get_or doffs (get_or pdyn i 0) 0) (get_or dlens (get_or pdyn i 0) 0)
+                ++ eval-plan-k tail pkinds poffs plens pdyn pbuf dp doffs dlens dbuf (suc i) rem))
+
+abbrev pub eval-plan :
+    ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ
+eval-plan m pkinds poffs plens pdyn pbuf dp doffs dlens dbuf =
+    eval-plan-k [] pkinds poffs plens pdyn pbuf dp doffs dlens dbuf 0 m
+
+abbrev pub static-bounds : ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+static-bounds n kinds soffs slens sbuf =
+    (j : ℕ) → j < n → get_or kinds j 2 ≡ 0 → get_or soffs j 0 + get_or slens j 0 ≤ length sbuf
+
+abbrev pub dyn-bounds : ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+dyn-bounds n kinds doffs dlens dbuf =
+    (j : ℕ) → j < n → get_or kinds j 2 ≡ 1 → get_or doffs j 0 + get_or dlens j 0 ≤ length dbuf
+
+abbrev pub total-static-from : List ℕ → List ℕ → ℕ → ℕ → ℕ
+total-static-from _ _ _ zero = 0
+total-static-from kinds slens i (suc rem) =
+    cond (eqb (get_or kinds i 2) 0) (get_or slens i 0) 0
+    + total-static-from kinds slens (suc i) rem
+
+abbrev pub total-max-from : List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ
+total-max-from _ _ _ _ zero = 0
+total-max-from kinds slens dlens i (suc rem) =
+    cond (eqb (get_or kinds i 2) 0)
+        (get_or slens i 0)
+        (cond (eqb (get_or kinds i 2) 1) (get_or dlens i 0) 0)
+    + total-max-from kinds slens dlens (suc i) rem
+
+abbrev pub plan-bounds :
+    ℕ → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+plan-bounds m n pkinds poffs plens pdyn pbuf =
+    ((j : ℕ) → j < m → get_or pkinds j 0 ≡ 0 → get_or poffs j 0 + get_or plens j 0 ≤ length pbuf)
+    × ((j : ℕ) → j < m → get_or pkinds j 0 ≡ 1 → get_or pdyn j 0 < n)
+
+abbrev pub plan-max-from : List ℕ → List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ
+plan-max-from _ _ _ _ _ zero = 0
+plan-max-from pkinds plens pdyn dlens i (suc rem) =
+    cond (eqb (get_or pkinds i 0) 0)
+        (get_or plens i 0)
+        (get_or dlens (get_or pdyn i 0) 0)
+    + plan-max-from pkinds plens pdyn dlens (suc i) rem
